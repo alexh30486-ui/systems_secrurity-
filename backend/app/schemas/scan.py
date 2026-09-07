@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 ScanModule = Literal["rate_limit", "auth_bypass", "sqli", "idor"]
 
@@ -17,6 +18,15 @@ class ScanCreate(BaseModel):
     auth_header: str | None = Field(
         default=None, description="Optional Authorization header value to use as an authenticated session"
     )
+    secondary_auth_header: str | None = Field(
+        default=None, description="Optional second Authorization header for cross-user IDOR testing (requires auth_header)"
+    )
+
+    @model_validator(mode="after")
+    def validate_secondary_requires_primary(self):
+        if self.secondary_auth_header and not self.auth_header:
+            raise ValueError("secondary_auth_header requires auth_header to be set")
+        return self
 
     @field_validator("target_base_url")
     @classmethod

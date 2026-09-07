@@ -20,6 +20,7 @@ _SCAN_CREATE_EXAMPLE = {
     "modules": ["rate_limit", "auth_bypass", "sqli", "idor"],
     "endpoints": ["/api/users/{id}", "/api/orders/{order_id}"],
     "auth_header": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+    "secondary_auth_header": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
 }
 
 _SCAN_OUT_EXAMPLE = {
@@ -87,7 +88,7 @@ async def create_scan(
         target_base_url=payload.target_base_url,
         status=ScanStatus.PENDING,
         modules=payload.modules,
-        config={"endpoints": endpoints, "auth_header": payload.auth_header},
+        config={"endpoints": endpoints, "auth_header": payload.auth_header, "secondary_auth_header": payload.secondary_auth_header},
     )
     db.add(scan)
     await db.commit()

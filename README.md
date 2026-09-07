@@ -13,6 +13,7 @@ checks for:
 | `auth_bypass` | API2:2023 — Broken Authentication | Tries no-auth, malformed tokens, JWT `alg:none` forgery, and verb tampering (e.g. DELETE slipping past GET-only auth) |
 | `sqli` | API8:2023 — Security Misconfiguration / Injection | Error-signature detection plus boolean-based blind diffing on query params |
 | `idor` | API1:2023 — Broken Object Level Authorization | Substitutes neighboring IDs into templated endpoints and flags missing ownership checks |
+| `idor` | API1:2023 — Broken Object Level Authorization | Substitutes neighboring IDs into templated endpoints and flags missing ownership checks. Requires `secondary_auth_header` for true cross-user confirmation testing. |
 
 > **Safety note:** the backend enforces a host allow-list
 > (`ALLOWED_SCAN_HOSTS`) so it refuses to scan hosts you haven't explicitly
@@ -20,6 +21,15 @@ checks for:
 > exists to keep the tool honest about its intended use — testing your own
 > systems, not anyone else's.
 
+### IDOR Cross-User Testing (Premium Feature)
+
+The IDOR scanner detects broken object-level authorization in two modes:
+
+1. **Heuristic Mode** (auth_header only) — tries to access objects with other IDs and looks for successful access, consistent response sizes, or evidence of data leakage. Works without a second account.
+
+2. **Cross-User Confirmation Mode** (auth_header + secondary_auth_header) — logs in as two different users, fetches a real object ID from User A's account, then tries to access it as User B. If User B can read User A's data, it's a confirmed IDOR. This is the most robust detection method.
+
+To use cross-user confirmation, provide a `secondary_auth_header` token from a different user account during scan creation. The backend never logs token values — only that a secondary token was provided and what the response status was.
 ## Stack
 
 - **Backend:** FastAPI, SQLAlchemy (async), PostgreSQL, Alembic, httpx, aiohttp, JWT + bcrypt

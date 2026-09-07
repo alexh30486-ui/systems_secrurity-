@@ -55,6 +55,7 @@ async def run_scan(
 
         endpoints = scan.config.get("endpoints", [])
         auth_header = scan.config.get("auth_header")
+        secondary_auth_header = scan.config.get("secondary_auth_header")
 
         try:
             async with httpx.AsyncClient(
@@ -65,6 +66,7 @@ async def run_scan(
                     target_base_url=scan.target_base_url,
                     endpoints=endpoints,
                     auth_header=auth_header,
+                    secondary_auth_header=secondary_auth_header,
                     client=http_client,
                 )
 

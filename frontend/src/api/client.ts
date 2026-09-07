@@ -72,6 +72,7 @@ export const api = {
     modules: string[];
     endpoints: string[];
     auth_header?: string;
+    secondary_auth_header?: string;
   }) =>
     request("/scans", {
       method: "POST",

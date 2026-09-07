@@ -10,6 +10,7 @@ export function NewScan() {
     "/api/users/{id}\n/api/orders/{order_id}"
   );
   const [authHeader, setAuthHeader] = useState("");
+    const [secondaryAuthHeader, setSecondaryAuthHeader] = useState("");
   const [modules, setModules] = useState<Set<ScanModule>>(
     new Set(ALL_MODULES.map((m) => m.key))
   );
@@ -40,6 +41,7 @@ export function NewScan() {
         modules: Array.from(modules),
         endpoints,
         auth_header: authHeader || undefined,
+        secondary_auth_header: secondaryAuthHeader || undefined,
       });
       navigate(`/scans/${(scan as { id: string }).id}`);
     } catch (err) {
@@ -124,6 +126,18 @@ export function NewScan() {
             </small>
           </div>
 
+          <div className="field">
+            <label>Secondary auth header (optional)</label>
+            <input
+              value={secondaryAuthHeader}
+              onChange={(e) => setSecondaryAuthHeader(e.target.value)}
+              placeholder="Bearer eyJhbGciOi..."
+            />
+            <small>
+              A token from a different user account. IDOR scanner uses this to verify
+              that accessing resources requires ownership validation (cross-user confirmation).
+            </small>
+          </div>
           <button
             className="btn btn--primary"
             type="submit"
