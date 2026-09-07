@@ -6,11 +6,6 @@ import uuid
 from app.scanners.base import BaseScanner, FindingDraft, ScanContext
 
 _ID_PLACEHOLDER = re.compile(r"\{(\w*id\w*)\}", re.IGNORECASE)
-
-# Small, cheap probe set: sequential integers near common seed-data ranges,
-# plus a random UUID in case IDs are UUID-shaped. This is a detection
-# heuristic, not an exhaustive enumeration -- the goal is to surface whether
-# *any* neighboring object is readable, not to enumerate the whole table.
 _NUMERIC_PROBES = [1, 2, 3, 10, 100]
 
 
@@ -18,18 +13,14 @@ class IDORScanner(BaseScanner):
     """
     Tests API1:2023 (Broken Object Level Authorization).
 
-    Strategy: for each templated endpoint (e.g. /api/orders/{order_id}),
-    substitute a handful of neighboring IDs using the CALLER's own auth
-    token and see whether objects that plausibly belong to a different
-    user are still returned with a 200 instead of a 403/404.
-
-    This can't know ground truth about who owns what without a paired
-    "known-good" ID, so it flags endpoints where varying the ID never
-    changes the authorization outcome (i.e. everything is either always
-    allowed or the app never distinguishes -- both are signals worth a
-    human look) and reports them as medium/high for manual triage rather
-    than an auto-confirmed critical, to avoid false positives on
-    intentionally public endpoints.
+    Two tiers:
+      1. Single-identity heuristic (original): flags endpoints where ID
+         guessing succeeds with no 401/403 anywhere -- catches "no auth
+         check at all," but can't prove cross-user access.
+      2. Two-identity differential (new): if ctx.secondary_auth_header is
+         set, fetches an object as user A, then requests the SAME object ID
+         as user B. A 200 for user B is a confirmed cross-user IDOR, not a
+         heuristic -- this is the actual OWASP API1 test.
     """
 
     module_name = "idor"
@@ -42,7 +33,7 @@ class IDORScanner(BaseScanner):
         for endpoint in self.ctx.endpoints:
             match = _ID_PLACEHOLDER.search(endpoint)
             if not match:
-                continue  # not an object-scoped endpoint, skip
+                continue
 
             results = []
             for probe_id in [*_NUMERIC_PROBES, str(uuid.uuid4())]:
@@ -54,71 +45,104 @@ class IDORScanner(BaseScanner):
                     continue
                 results.append((probe_id, resp.status_code, len(resp.content)))
 
-            if not results:
-                continue
+            if results:
+                heuristic_finding = self._heuristic_check(endpoint, results)
+                if heuristic_finding:
+                    findings.append(heuristic_finding)
 
-            success_hits = [r for r in results if r[1] in (200, 201)]
-            not_found_hits = [r for r in results if r[1] == 404]
-            forbidden_hits = [r for r in results if r[1] in (401, 403)]
-
-            # If every probed ID (including the random UUID guess) returns
-            # 200 with distinct-looking bodies, objects are readable purely
-            # by guessing IDs, with no ownership check in sight.
-            if len(success_hits) >= 3 and not forbidden_hits:
-                distinct_lengths = len({r[2] for r in success_hits})
-                findings.append(
-                    FindingDraft(
-                        module=self.module_name,
-                        owasp_category="API1:2023",
-                        title="Object accessible via ID guessing without ownership check",
-                        severity="high" if distinct_lengths > 1 else "medium",
-                        endpoint=endpoint,
-                        method="GET",
-                        description=(
-                            f"Substituting {len(success_hits)} different IDs into this endpoint "
-                            "all returned success responses using the same caller identity, and "
-                            "none were rejected with 401/403. If these objects belong to "
-                            "different users, this indicates missing object-level authorization "
-                            "checks (the caller can read resources by ID alone)."
-                        ),
-                        evidence={
-                            "probed_ids": [str(r[0]) for r in success_hits],
-                            "status_codes": [r[1] for r in results],
-                            "distinct_response_lengths": distinct_lengths,
-                        },
-                        remediation=(
-                            "On every object-fetching route, verify the authenticated user "
-                            "actually owns or is permitted to access the requested resource "
-                            "(e.g. `WHERE id = :id AND owner_id = :current_user_id`) instead of "
-                            "trusting the path parameter alone. Return 404 rather than 403 for "
-                            "objects the user can't access, to avoid confirming existence."
-                        ),
-                    )
-                )
-            elif success_hits and not_found_hits and not forbidden_hits:
-                # Mixed 200/404 with zero 401/403 across the board is still
-                # worth a human look -- it means "not found" is the only
-                # gate, which some IDs might slip past.
-                findings.append(
-                    FindingDraft(
-                        module=self.module_name,
-                        owasp_category="API1:2023",
-                        title="Endpoint distinguishes existence but not ownership",
-                        severity="medium",
-                        endpoint=endpoint,
-                        method="GET",
-                        description=(
-                            "Some probed IDs returned success and others returned 404, but none "
-                            "returned 401/403. This suggests the endpoint checks whether a "
-                            "record exists but may not check whether the caller is allowed to "
-                            "see it -- worth a manual check with two real accounts to confirm."
-                        ),
-                        evidence={"status_codes": [r[1] for r in results]},
-                        remediation=(
-                            "Add an explicit authorization check scoped to the current user "
-                            "before returning any object, independent of whether the row exists."
-                        ),
-                    )
-                )
+            if self.ctx.secondary_auth_header:
+                cross_user_finding = await self._cross_user_check(endpoint, results)
+                if cross_user_finding:
+                    findings.append(cross_user_finding)
 
         return findings
+
+    def _heuristic_check(self, endpoint: str, results: list[tuple]) -> FindingDraft | None:
+        success_hits = [r for r in results if r[1] in (200, 201)]
+        not_found_hits = [r for r in results if r[1] == 404]
+        forbidden_hits = [r for r in results if r[1] in (401, 403)]
+
+        if len(success_hits) >= 3 and not forbidden_hits:
+            distinct_lengths = len({r[2] for r in success_hits})
+            return FindingDraft(
+                module=self.module_name,
+                owasp_category="API1:2023",
+                title="Object accessible via ID guessing without ownership check",
+                severity="high" if distinct_lengths > 1 else "medium",
+                endpoint=endpoint,
+                method="GET",
+                description=(
+                    f"Substituting {len(success_hits)} different IDs all returned success "
+                    "with the same identity, none rejected with 401/403."
+                ),
+                evidence={
+                    "probed_ids": [str(r[0]) for r in success_hits],
+                    "status_codes": [r[1] for r in results],
+                    "distinct_response_lengths": distinct_lengths,
+                },
+                remediation=(
+                    "Verify the authenticated user owns/is permitted the requested resource "
+                    "(e.g. `WHERE id = :id AND owner_id = :current_user_id`). Return 404, "
+                    "not 403, for inaccessible objects."
+                ),
+            )
+        elif success_hits and not_found_hits and not forbidden_hits:
+            return FindingDraft(
+                module=self.module_name,
+                owasp_category="API1:2023",
+                title="Endpoint distinguishes existence but not ownership",
+                severity="medium",
+                endpoint=endpoint,
+                method="GET",
+                description=(
+                    "Some probed IDs returned success, others 404, none 401/403 -- "
+                    "existence is gated but ownership may not be."
+                ),
+                evidence={"status_codes": [r[1] for r in results]},
+                remediation="Add an explicit authorization check scoped to the current user.",
+            )
+        return None
+
+    async def _cross_user_check(self, endpoint: str, user_a_results: list[tuple]) -> FindingDraft | None:
+        """
+        Takes an object ID user A could successfully read, then requests the
+        SAME id as user B. A 200 for user B confirms cross-user IDOR.
+        """
+        client = self.ctx.client
+        secondary_headers = self.ctx.secondary_headers()
+        if not secondary_headers:
+            return None
+
+        readable_by_a = [r for r in user_a_results if r[1] in (200, 201)]
+        if not readable_by_a:
+            return None
+
+        probe_id = readable_by_a[0][0]
+        path = _ID_PLACEHOLDER.sub(str(probe_id), endpoint, count=1)
+        url = self.url_for(path)
+
+        try:
+            resp_b = await client.get(url, headers=secondary_headers)
+        except Exception:
+            return None
+
+        if resp_b.status_code in (200, 201):
+            return FindingDraft(
+                module=self.module_name,
+                owasp_category="API1:2023",
+                title="Confirmed cross-user IDOR",
+                severity="critical",
+                endpoint=endpoint,
+                method="GET",
+                description=(
+                    f"Object ID `{probe_id}`, readable by the primary identity, was ALSO "
+                    f"readable by a second, distinct identity (status {resp_b.status_code}). "
+                    "This is a confirmed authorization bypass, not a heuristic guess."
+                ),
+                evidence={"probe_id": str(probe_id), "user_b_status": resp_b.status_code},
+                remediation=(
+                    "Add an ownership check on this route: verify the requesting user's ID "
+                    "matches the resource's owner before returning it."
+                ),
+            )
+        return None

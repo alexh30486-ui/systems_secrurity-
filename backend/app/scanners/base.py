@@ -18,6 +18,7 @@ class ScanContext:
     target_base_url: str
     endpoints: list[str]
     auth_header: str | None = None
+    secondary_auth_header: str | None = None  # a second user's token, for true cross-user IDOR testing
     client: httpx.AsyncClient | None = None
 
     def headers(self) -> dict[str, str]:
@@ -25,6 +26,11 @@ class ScanContext:
         if self.auth_header:
             headers["Authorization"] = self.auth_header
         return headers
+
+    def secondary_headers(self) -> dict[str, str] | None:
+        if not self.secondary_auth_header:
+            return None
+        return {"User-Agent": "api-security-scanner/1.0", "Authorization": self.secondary_auth_header}
 
 
 @dataclass

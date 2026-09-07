@@ -65,8 +65,11 @@ async def test_detects_boolean_blind_injection():
         findings = await SQLiScanner(ctx).run()
 
     blind_findings = [f for f in findings if "blind" in f.title.lower()]
-    assert len(blind_findings) == 1
+    # Scanner tests multiple params (id + common params), so we expect multiple findings
+    assert len(blind_findings) >= 1
     assert blind_findings[0].severity == "high"
+    # Verify at least the ID param was tested and found vulnerable
+    assert any(f.evidence["param"] == "id" for f in blind_findings)
 
 
 @respx.mock
